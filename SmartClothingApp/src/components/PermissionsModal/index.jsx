@@ -3,12 +3,10 @@ import { Modal, View, StyleSheet, Text, FlatList, TouchableOpacity } from "react
 import { Switch, Button, HelperText } from "react-native-paper";
 import { AppColor, AppFonts } from "../../constants/themes";
 import { useDispatch, useSelector } from "react-redux";
-import { doc, updateDoc, arrayUnion, getDoc, setDoc } from "firebase/firestore";
-import { removeFromPendingPermissions, startAddToCoachAccess, fetchPendingPermissions, fetchCoachAccess } from "../../actions/userActions";
+import { startAcceptCoachInvitation, fetchPendingPermissions, fetchCoachAccess } from "../../actions/userActions";
 import { Swipeable } from 'react-native-gesture-handler';
 import Animated  from 'react-native-reanimated'; 
 import CoachAccessSwipeAction from "./CoachAccessSwipeAction";
-import { database as db } from "../../../firebaseConfig";
 
 
 const PermissionsModal = ({ visible, closeModal }) => {
@@ -26,7 +24,6 @@ const PermissionsModal = ({ visible, closeModal }) => {
   const [activeCoach, setActiveCoach] = useState(null);  
   const [fetchData, setFetchData] = useState(true);
 
-  const uuid = useSelector((state) => state.user.uuid);
 
 
 
@@ -61,27 +58,6 @@ const PermissionsModal = ({ visible, closeModal }) => {
   }, [currentCoachAccess]);
 
 
-
-  const addAthleteReferenceToCoach = async (coachId, athleteId) => {
-    const coachRef = doc(db, "Users", coachId);
-    const athleteRef = doc(db, "Users", athleteId);
-  
-    try {
-      const coachDoc = await getDoc(coachRef);
-      if (!coachDoc.exists()) {
-        console.warn("Coach document not found");
-        return;
-      }
-  
-      await updateDoc(coachRef, {
-        authorizedAthletes: arrayUnion(athleteRef), // Appends athlete doc ref
-      });
-  
-      console.log("Athlete reference added to coach!");
-    } catch (error) {
-      console.error("Error adding athlete reference:", error);
-    }
-  };
 
   const togglePermission = (coachId) => {
     setPermissions((prev) => {
@@ -144,51 +120,20 @@ const toggleCoachAccess = (coachId) => {
   };
 
   const handleSave = async () => {
-    // 1. Handle pending permissions (existing logic)
-    console.log("Saving permissions", permissions);
+    // 1. Accept every switched-on pending coach. startAcceptCoachInvitation
+    //    links both accounts and marks the invitation "accepted" in one batch.
+    const approvedCoaches = pendingCoachPermissions.filter(
+      (coach) => permissions[coach.coachId]
+    );
+    setError("");
     try {
-      // Extract the coach references where permissions are set to true
-      const approvedCoaches = Object.keys(permissions).filter((coachId) => permissions[coachId]);
-      console.log("Approved permissions for coaches:", approvedCoaches);
-      // Resolve references for approved coaches
-      const resolvedCoaches = await Promise.all(
-      approvedCoaches.map(async (coachId) => {
-        const coach = pendingCoachPermissions.find((coach) => coach.coachId === coachId);
-        console.log("Resolving reference for coach ", coach);
-        if (coach && coach.ref) {
-          const coachDocSnap = await getDoc(coach.ref); // Ensure this is the DocumentReference
-          if (coachDocSnap.exists()) {
-            const coachData = coachDocSnap.data();
-            return {
-              coachId,
-              firstName: coachData.firstName,
-              lastName: coachData.lastName,
-              ref: coach.ref,
-            };
-          }
-        }
-          return null;
-        })
-      );
-      const validCoaches = resolvedCoaches.filter((coach) => coach !== null);
-      console.log("Valid coaches resolved:", validCoaches);
-      // Process each approved coach
-      for (const coach of validCoaches) {
-        console.log("Processing coach:", coach.coachId);
-        // Create an updated list of pending permissions by removing the processed coach
-        const updatePendingPermissions = pendingCoachPermissions.filter(
-          (pendingCoach) => pendingCoach.coachId !== coach.coachId
-        );
-        // Remove the reference from pendingPermissions
-        dispatch(removeFromPendingPermissions(coach, updatePendingPermissions));
-        // Add the coach to the coachList
-        dispatch(startAddToCoachAccess(coach));
-        await addAthleteReferenceToCoach(coach.coachId, uuid);  
-        console.log("Permissions updated successfully for approved coaches.");    
+      for (const coach of approvedCoaches) {
+        await dispatch(startAcceptCoachInvitation(coach));
       }
-      //closeModal();
     } catch (e) {
-      console.error("Error handling permissions:", e);
+      console.error("Error accepting coach invitation:", e);
+      setError("Couldn't save your choices. Check your connection and try again.");
+      return;
     }
 
     // 2. Handle coach access for sharing (new logic)
