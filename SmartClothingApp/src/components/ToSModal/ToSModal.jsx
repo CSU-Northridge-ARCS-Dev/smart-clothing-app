@@ -23,7 +23,11 @@ const ToSModal = (props) => {
     >
       <View style={styles.centeredView}>
         <View style={styles.modalView}>
-          <ScrollView>
+          <ScrollView
+            style={styles.scrollView}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={true}
+          >
             <Text style={styles.modalTextTitle}>
               Smart Textile Clothing Devices App - Terms of Use
             </Text>
@@ -261,6 +265,14 @@ const styles = StyleSheet.create({
     elevation: 5,
     width: "90%",
     maxHeight: "80%",
+  },
+  scrollView: {
+    flexShrink: 1, // let the ScrollView shrink to fit modalView's maxHeight so its end is reachable
+    width: "100%",
+  },
+  scrollContent: {
+    alignItems: "center",
+    paddingBottom: 20,
   },
   modalTextTitle: {
     marginBottom: 15,
