@@ -31,6 +31,15 @@ A paused coach shows with the error color in the list, and the row's button read
 
 Invitation `status` values: `pending` → `accepted` → `revoked`.
 
+## Coach side: dashboard Athlete Access page
+
+| Button | Firestore writes (one batch) |
+| --- | --- |
+| **×** on a pending athlete | deletes the `Invitations` doc(s); coach `invitationsSent` −= invite; athlete `pendingPermissions` −= coach. The popup in the app closes by itself |
+| **Revoke** on an authorized athlete | the same writes as **Delete** in the app (above) |
+
+Code: `coaching-dashboard/src/features/athlete-access/api/athleteAccess.js`.
+
 The dashboard lists a coach's athletes from `Users/{coachId}.authorizedAthletes`
 (`GET /api/getUsers?coachId=…`) and its **Pending Invitations** list from
 `Invitations` where `status == "pending"`.
