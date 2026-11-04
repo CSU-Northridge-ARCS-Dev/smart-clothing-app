@@ -5,6 +5,8 @@ import {
   Modal,
   ScrollView,
   TouchableOpacity,
+  Keyboard,
+  useWindowDimensions,
 } from "react-native";
 import { useDispatch } from "react-redux";
 
@@ -14,16 +16,25 @@ import { AppColor, AppFonts } from "../../constants/themes";
 import Icon from "react-native-vector-icons/FontAwesome5";
 
 const ToSModal = (props) => {
+  // Size the card from the full window height in pixels instead of a
+  // percentage of its parent. On Android, a modal opened while the keyboard is
+  // up is laid out in a window shrunk by the keyboard; a percentage maxHeight
+  // then measures against that smaller window and the bottom of the terms
+  // can't be reached.
+  const { height: windowHeight } = useWindowDimensions();
+
   return (
     <Modal
       animationType="slide"
       transparent={true}
       visible={props.visible}
+      onShow={Keyboard.dismiss}
       onRequestClose={props.toggleModalVisibility}
     >
       <View style={styles.centeredView}>
-        <View style={styles.modalView}>
+        <View style={[styles.modalView, { maxHeight: windowHeight * 0.8 }]}>
           <ScrollView
+            keyboardShouldPersistTaps="handled"
             style={styles.scrollView}
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={true}
@@ -264,7 +275,6 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 5,
     width: "90%",
-    maxHeight: "80%",
   },
   scrollView: {
     flexShrink: 1, // let the ScrollView shrink to fit modalView's maxHeight so its end is reachable
