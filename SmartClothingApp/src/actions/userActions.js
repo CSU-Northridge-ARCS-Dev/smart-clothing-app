@@ -880,59 +880,104 @@ export const removeFromPendingPermissions = (coach, updatedPendingPermissions) =
   };
 };
 
+/**
+ * Coaches the athlete has paused ("Stop" in Settings → Approved Coaches),
+ * stored in Users/{uid}.disabledCoachList (the field signup creates; it used
+ * to be read back as `CoachListDisabled`, so paused coaches always looked active).
+ */
+const getDisabledCoachRefs = (userData = {}) =>
+  (userData.disabledCoachList || []).filter(Boolean);
+
 export const fetchCoachAccess = () => {
-  console.log("fetchCoachAccess called.");
   return async (dispatch) => {
     try {
-      const userDocRef = doc(database, "Users", auth.currentUser.uid);
-      const userDocSnap = await getDoc(userDocRef);
-      if (userDocSnap.exists()) {
-        const userData = userDocSnap.data();
-        const coachAccess = userData.coachList || [];
-        const disabledCoachList = userData.CoachListDisabled || [];
-        console.log("Fetched coachList:", coachAccess);
-        console.log("Fetched disabledCoachList:", disabledCoachList);
-        const resolvedCoaches = await Promise.all(
-          coachAccess.map(async (coachRef) => {
-            try {
-              const coachDocSnap = await getDoc(coachRef);
-              if(coachDocSnap.exists()) {
-                const coachData = coachDocSnap.data();
-                const coachId = coachRef.path.split("/").pop(); // Extract coachId from the path
-                return {
-                  coachId,
-                  firstName: coachData.firstName || "Unknown",
-                  lastName: coachData.lastName || "Unknown",
-                  ref: coachRef,
-                  sharingEnabled: !disabledCoachList.some(
-                    (disabledRef) => disabledRef.path === coachRef.path
-                  ),
-                };
-              } else {
-                console.log("Coach document not found for reference:", coachRef.path);
-                return null;
-              }
-            } catch (e) {
-              console.error("Error resolving coach reference:", error);
+      const user = auth.currentUser;
+      if (!user) return [];
+      const userDocSnap = await getDoc(doc(database, "Users", user.uid));
+      if (!userDocSnap.exists()) {
+        console.log("No user document found!");
+        return [];
+      }
+      const userData = userDocSnap.data();
+      const disabledPaths = new Set(getDisabledCoachRefs(userData).map((ref) => ref.path));
+      const seen = new Set();
+      const coachRefs = (userData.coachList || []).filter((ref) => {
+        if (!ref || !ref.path || seen.has(ref.path)) return false;
+        seen.add(ref.path);
+        return true;
+      });
+      const resolvedCoaches = await Promise.all(
+        coachRefs.map(async (coachRef) => {
+          try {
+            const coachDocSnap = await getDoc(coachRef);
+            if (!coachDocSnap.exists()) {
+              console.log("Coach document not found for reference:", coachRef.path);
               return null;
             }
-          })
-        );
-        // Filter out any null results from failed resolutions
-        const validCoaches = resolvedCoaches.filter((coach) => coach !== null);
-        console.log("Resolved coach objects:", validCoaches);
-        dispatch(updateCoachAccess(validCoaches));
-        // Dispatch addToCoachAccess for each coach one by one
-        // validCoaches.forEach((coach) => {
-        //   dispatch(addToCoachAccess(coach));
-        // });
-      } else {
-        console.log("No user document found!");
-      }
+            const coachData = coachDocSnap.data();
+            return {
+              coachId: coachRef.id,
+              firstName: coachData.firstName || "Unknown",
+              lastName: coachData.lastName || "",
+              ref: coachRef,
+              sharingEnabled: !disabledPaths.has(coachRef.path),
+            };
+          } catch (error) {
+            console.error("Error resolving coach reference:", error);
+            return null;
+          }
+        })
+      );
+      const validCoaches = resolvedCoaches.filter((coach) => coach !== null);
+      dispatch(updateCoachAccess(validCoaches));
+      return validCoaches;
     } catch (e) {
-      console.log("Error updating pending permissions in the database!");
-      console.log(e);
+      console.error("Error fetching coach access:", e);
+      return [];
     }
+  };
+};
+
+/**
+ * Pause or resume an approved coach's access ("Stop" / "Share").
+ *
+ * The dashboard decides which athletes a coach can see from the coach's
+ * `authorizedAthletes`, so that is what actually grants or removes access:
+ * - Stop:  coach.authorizedAthletes -= athlete, athlete.disabledCoachList += coach
+ * - Share: coach.authorizedAthletes += athlete, athlete.disabledCoachList -= coach
+ * The coach stays in the athlete's coachList, so sharing can be resumed.
+ * Both documents are updated in one batch.
+ *
+ * @param {{coachId: string, ref?: object}} coach
+ * @param {boolean} enabled true to share, false to stop sharing
+ */
+export const startSetCoachSharing = (coach, enabled) => {
+  return async (dispatch, getState) => {
+    const user = auth.currentUser;
+    if (!user) throw new Error("No signed-in user");
+    const athleteRef = doc(database, "Users", user.uid);
+    const coachRef = coach.ref || doc(database, "Users", coach.coachId);
+
+    const batch = writeBatch(database);
+    batch.update(athleteRef, {
+      disabledCoachList: enabled ? arrayRemove(coachRef) : arrayUnion(coachRef),
+    });
+    const coachSnap = await getDoc(coachRef);
+    if (coachSnap.exists()) {
+      batch.update(coachRef, {
+        authorizedAthletes: enabled ? arrayUnion(athleteRef) : arrayRemove(athleteRef),
+      });
+    }
+    await batch.commit();
+
+    dispatch(
+      updateCoachAccess(
+        getState().user.coachAccess.map((c) =>
+          c.coachId === coach.coachId ? { ...c, sharingEnabled: enabled } : c
+        )
+      )
+    );
+    console.log(`${enabled ? "Resumed" : "Stopped"} sharing with coach ${coach.coachId}.`);
   };
 };
 
@@ -974,25 +1019,59 @@ export const startAddToCoachAccess = (coach) => {
 //   };
 // };
 
+/**
+ * Remove an approved coach entirely ("Delete" in Settings → Approved Coaches).
+ * One batch updates:
+ * - athlete Users/{uid}: coachList, disabledCoachList and pendingPermissions -= coach
+ * - coach Users/{coachId}: authorizedAthletes -= athlete (removes dashboard access)
+ * - Invitations/*: this athlete's "accepted" invites from the coach -> "revoked"
+ * The coach can invite the athlete again afterwards.
+ *
+ * @param {{coachId: string, ref?: object}} coach
+ */
 export const deleteFromCoachAccess = (coach) => {
   return async (dispatch) => {
-    try {
-      const { uid } = auth.currentUser;
-      const userDocRef = doc(database, "Users", uid);
-      // Add logic to remove coach access from Firestore or your backend
-      console.log("Deleting coach access for:", coach.ref);
-      await updateDoc(userDocRef, {
-        coachList: arrayRemove(coach.ref),
-      });
-      dispatch(removeFromCoachAccess(coach));
-      console.log(`Removed ${coach.ref.path} from Coach Access.`);
-      console.log(`Removed ${coach.firstName} ${coach.lastName} from Coach Access.`);
-    } catch (error) {
-      console.error("Error deleting coach access:", error);
+    const user = auth.currentUser;
+    if (!user) throw new Error("No signed-in user");
+    const athleteRef = doc(database, "Users", user.uid);
+    const coachRef = coach.ref || doc(database, "Users", coach.coachId);
+    const athleteEmail = (user.email || "").trim().toLowerCase();
+
+    const [coachSnap, acceptedInvites] = await Promise.all([
+      getDoc(coachRef),
+      getDocs(
+        query(
+          collection(database, "Invitations"),
+          where("coachId", "==", coach.coachId),
+          where("status", "==", "accepted")
+        )
+      ),
+    ]);
+
+    const batch = writeBatch(database);
+    batch.update(athleteRef, {
+      coachList: arrayRemove(coachRef),
+      disabledCoachList: arrayRemove(coachRef),
+      pendingPermissions: arrayRemove(coachRef),
+    });
+    if (coachSnap.exists()) {
+      batch.update(coachRef, { authorizedAthletes: arrayRemove(athleteRef) });
     }
+    acceptedInvites.forEach((inviteSnap) => {
+      const invite = inviteSnap.data();
+      const isForThisAthlete =
+        invite.athleteId === user.uid ||
+        (invite.athleteEmail || "").trim().toLowerCase() === athleteEmail;
+      if (isForThisAthlete) {
+        batch.update(inviteSnap.ref, { status: "revoked", revokedAt: serverTimestamp() });
+      }
+    });
+    await batch.commit();
+
+    dispatch(removeFromCoachAccess(coach));
+    console.log(`Removed coach ${coach.coachId} from Coach Access.`);
   };
 };
-
 
 export const querySleepData = async (startDate, endDate) => {
   try {

@@ -3,7 +3,13 @@ import { Modal, View, StyleSheet, Text, FlatList, TouchableOpacity } from "react
 import { Switch, Button, HelperText } from "react-native-paper";
 import { AppColor, AppFonts } from "../../constants/themes";
 import { useDispatch, useSelector } from "react-redux";
-import { startAcceptCoachInvitation, fetchPendingPermissions, fetchCoachAccess } from "../../actions/userActions";
+import {
+  startAcceptCoachInvitation,
+  fetchPendingPermissions,
+  fetchCoachAccess,
+  startSetCoachSharing,
+  deleteFromCoachAccess,
+} from "../../actions/userActions";
 import { Swipeable } from 'react-native-gesture-handler';
 import Animated  from 'react-native-reanimated'; 
 import CoachAccessSwipeAction from "./CoachAccessSwipeAction";
@@ -19,7 +25,11 @@ const PermissionsModal = ({ visible, closeModal }) => {
   const currentCoachAccess = useSelector((state) => state.user.coachAccess);
 
   const [permissions, setPermissions] = useState({});
+  // Approved-coach changes are only staged here; nothing is written to
+  // Firestore until "Save Changes". Cancel / back discards them.
   const [coachAccessPermissions, setCoachAccessPermissions] = useState({});
+  const [coachesToRemove, setCoachesToRemove] = useState({});
+  const [isSaving, setIsSaving] = useState(false);
 
   const [activeCoach, setActiveCoach] = useState(null);  
   const [fetchData, setFetchData] = useState(true);
@@ -49,13 +59,12 @@ const PermissionsModal = ({ visible, closeModal }) => {
 
   useEffect(() => {
     const initialCoachAccess = currentCoachAccess.reduce((acc, coach) => {
-      acc[coach.coachId] = true; // Coaches already have access, initialize to true
+      acc[coach.coachId] = coach.sharingEnabled !== false; // paused coaches are in disabledCoachList
       return acc;
     }, {});
-    console.log("Initial Permissions:", currentCoachAccess);
-    console.log("Modal Visibility:", visible);
     setCoachAccessPermissions(initialCoachAccess);
-  }, [currentCoachAccess]);
+    setCoachesToRemove({});
+  }, [currentCoachAccess, visible]);
 
 
 
@@ -73,34 +82,21 @@ const PermissionsModal = ({ visible, closeModal }) => {
     });
   };
 
-const toggleCoachAccess = (coachId) => {
-  setCoachAccessPermissions((prev) => {
-    const newState = {
+  // "Stop" / "Share" on an approved coach. Saved to Firestore right away;
+  // the row's color follows Redux once the write succeeds.
+  // "Stop" / "Share" on an approved coach: staged until Save Changes.
+  const toggleCoachAccess = (coach) => {
+    setCoachAccessPermissions((prev) => ({
       ...prev,
-      [coachId]: !prev[coachId],
-    };
-    console.log(
-      `Coach Access updated for Coach ID: ${coachId}. New state:`,
-      newState
-    );
-    return newState;
-  });
-};
+      [coach.coachId]: !prev[coach.coachId],
+    }));
+  };
 
-  // const togglePermission = (coachId) => {
-  //   setPermissions((prev) => ({
-  //     ...prev,
-  //     [coachId]: !prev[coachId],
-  //   }));
-  // };
-
-  // const toggleCoachAccess = (coachId) => {
-  //   setCoachAccessPermissions((prev) => ({
-  //     ...prev,
-  //     [coachId]: !prev[coachId],
-  //   }));
-  // };
-
+  // "Delete" on an approved coach: hides the row now, removes the coach on
+  // Save Changes. Cancel brings the row back.
+  const removeCoach = (coach) => {
+    setCoachesToRemove((prev) => ({ ...prev, [coach.coachId]: true }));
+  };
 
   const handleCloseModal = () => {
     console.log("Resetting for next time permissions modal opens");
@@ -120,53 +116,43 @@ const toggleCoachAccess = (coachId) => {
   };
 
   const handleSave = async () => {
-    // 1. Accept every switched-on pending coach. startAcceptCoachInvitation
-    //    links both accounts and marks the invitation "accepted" in one batch.
     const approvedCoaches = pendingCoachPermissions.filter(
       (coach) => permissions[coach.coachId]
     );
+    // Staged approved-coach changes, compared with what Firestore has now.
+    const coachesToDelete = currentCoachAccess.filter(
+      (coach) => coachesToRemove[coach.coachId]
+    );
+    const sharingChanges = currentCoachAccess.filter(
+      (coach) =>
+        !coachesToRemove[coach.coachId] &&
+        coachAccessPermissions[coach.coachId] !== (coach.sharingEnabled !== false)
+    );
+
     setError("");
+    setIsSaving(true);
     try {
+      // 1. Accept switched-on pending coaches (links both accounts and marks
+      //    the invitation "accepted").
       for (const coach of approvedCoaches) {
         await dispatch(startAcceptCoachInvitation(coach));
       }
+      // 2. Stop / Share: updates disabledCoachList and the coach's authorizedAthletes.
+      for (const coach of sharingChanges) {
+        await dispatch(startSetCoachSharing(coach, coachAccessPermissions[coach.coachId]));
+      }
+      // 3. Delete: unlinks both accounts and marks the invitation "revoked".
+      for (const coach of coachesToDelete) {
+        await dispatch(deleteFromCoachAccess(coach));
+      }
     } catch (e) {
-      console.error("Error accepting coach invitation:", e);
-      setError("Couldn't save your choices. Check your connection and try again.");
+      console.error("Error saving permissions:", e);
+      setError("Couldn't save your changes. Check your connection and try again.");
       return;
+    } finally {
+      setIsSaving(false);
     }
 
-    // 2. Handle coach access for sharing (new logic)
-    // console.log("Updating Coach Access", coachAccessPermissions);
-    // try {
-    //   const updatedCoaches = Object.keys(coachAccessPermissions).map((coachId) => {
-    //     const coach = currentCoachAccess.find((c) => c.coachId === coachId);
-    //     return {
-    //       ...coach,
-    //       sharingEnabled: coachAccessPermissions[coachId],
-    //     }
-    //   });
-    //   // Separate coaches into disabled and enabled
-    //   const disabledCoaches = updatedCoaches.filter((coach) => !coach.sharingEnabled);
-    //   const enabledCoaches = updatedCoaches.filter((coach) => coach.sharingEnabled);
-    //   console.log("Disabled coaches:", disabledCoaches);
-    //   console.log("Enabled coaches:", enabledCoaches);
-    //   // Dispatch actions for disabled coaches
-    //   for (const coach of disabledCoaches) {
-    //     console.log(`Disabling data sharing for Coach: ${coach.firstName} ${coach.lastName}`);
-    //     // Add to Disable list and then removes from CoachAccess db & state
-    //     dispatch(startDisableCoachAccess(coach)); 
-    //   }
-    //   // Dispatch actions for enabled coaches (if needed)
-    //   for (const coach of enabledCoaches) {
-    //     console.log(`Ensuring data sharing for Coach: ${coach.firstName} ${coach.lastName}`);
-    //     dispatch(startAddToCoachAccess(coach)); // Assuming this is to keep sharing enabled
-    //   }
-    //   console.log("Coach access updated successfully.");
-    // } catch (e) {
-    //   console.error("Error handling permissions and coach access:", e);
-    // }
-    // Closing
     setFetchData(false);
     console.log("Setting fetchData to false");
     closeModal();
@@ -201,7 +187,8 @@ const toggleCoachAccess = (coachId) => {
     return ( <CoachAccessSwipeAction
       coach={coach}
       isSharing={coachAccessPermissions[coach.coachId] || false}
-      onToggle={() => toggleCoachAccess(coach.coachId)} 
+      onToggle={() => toggleCoachAccess(coach)}
+      onDelete={() => removeCoach(coach)}
       backgroundColor={backgroundColor}
     />
     );
@@ -250,7 +237,7 @@ const toggleCoachAccess = (coachId) => {
 
         <Text style={styles.subtitle}>Approved Coaches</Text>
         <FlatList
-          data={currentCoachAccess}
+          data={currentCoachAccess.filter((coach) => !coachesToRemove[coach.coachId])}
           keyExtractor={(item) => item.coachId}
           renderItem={renderCoachItem}
         />
@@ -271,7 +258,9 @@ const toggleCoachAccess = (coachId) => {
           </Button>
           <Button 
             mode="outlined" 
-            onPress={handleSave} 
+            onPress={handleSave}
+            loading={isSaving}
+            disabled={isSaving}
             style={[styles.button, { backgroundColor: AppColor.primary }]}
             labelStyle={styles.whiteText}
           >

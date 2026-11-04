@@ -12,6 +12,25 @@ gets access to an athlete's data in this app, and what each step writes to Fires
 | 3. Prompt | App, `startPendingPermissionsListener` | none — a real-time listener on `Users/{uid}` opens the **Permissions Request** popup |
 | 4. Accept | App, `startAcceptCoachInvitation` (one batch) | `Users/{athleteId}.coachList` += coach ref<br>`Users/{athleteId}.pendingPermissions` −= coach ref<br>`Users/{coachId}.authorizedAthletes` += athlete ref<br>`Invitations/{id}.status` = `"accepted"`, plus `athleteId`, `respondedAt` |
 
+## Managing approved coaches
+
+In **Settings → Manage Permissions → Approved Coaches**, swipe a coach's row to the left. **Stop**, **Share** and
+**Delete** only change the screen: Stop/Share recolors the row, and Delete hides it. Nothing is written until
+**Save Changes**, which applies the changes in order: pending-coach accepts, then Stop/Share, then Delete. Each
+one is a single batch. **Cancel**, or closing the screen, discards the staged changes, and toggling a coach
+twice before saving writes nothing.
+
+| Action | Who | Firestore writes | Effect on the dashboard |
+| --- | --- | --- | --- |
+| **Stop** | `startSetCoachSharing(coach, false)` | `Users/{athleteId}.disabledCoachList` += coach ref<br>`Users/{coachId}.authorizedAthletes` −= athlete ref | The athlete disappears for that coach. The coach stays in `coachList`, so sharing can resume |
+| **Share** | `startSetCoachSharing(coach, true)` | `Users/{athleteId}.disabledCoachList` −= coach ref<br>`Users/{coachId}.authorizedAthletes` += athlete ref | The athlete is visible to the coach again |
+| **Delete** | `deleteFromCoachAccess(coach)` | `Users/{athleteId}.coachList`, `disabledCoachList`, `pendingPermissions` −= coach ref<br>`Users/{coachId}.authorizedAthletes` −= athlete ref<br>this athlete's `"accepted"` invites from the coach: `status` = `"revoked"`, `revokedAt` | The athlete disappears; the coach can send a new invite |
+
+The dashboard only checks `authorizedAthletes`, so that field is what actually grants or removes access.
+A paused coach shows with the error color in the list, and the row's button reads **Share**.
+
+Invitation `status` values: `pending` → `accepted` → `revoked`.
+
 The dashboard lists a coach's athletes from `Users/{coachId}.authorizedAthletes`
 (`GET /api/getUsers?coachId=…`) and its **Pending Invitations** list from
 `Invitations` where `status == "pending"`.
@@ -36,7 +55,8 @@ It never opens with an empty list, and it closes by itself once nothing is pendi
 | Resolve / listen / accept | `src/actions/userActions.js`: `resolvePendingCoaches`, `fetchPendingPermissions`, `startPendingPermissionsListener`, `startAcceptCoachInvitation` |
 | Listener start/stop on sign-in/out, notification taps | `App.js` |
 | Startup popup | `src/components/NotificationPermissionsModal/index.jsx` |
-| Settings screen | `src/components/PermissionsModal/index.jsx` |
+| Settings screen (pending + approved coaches) | `src/components/PermissionsModal/index.jsx`, `CoachAccessSwipeAction.jsx` |
+| Stop / Share / Delete | `src/actions/userActions.js`: `startSetCoachSharing`, `deleteFromCoachAccess`, `fetchCoachAccess` |
 
 ## Fixed in this change
 
@@ -45,6 +65,9 @@ It never opens with an empty list, and it closes by itself once nothing is pendi
 | No popup after the coach sends an invite | Pending invites were only checked once, when auth state changed, so an invite sent while the app was open was missed | Real-time `onSnapshot` listener on `Users/{uid}` |
 | Blank popup on the next launch | Popup visibility wasn't tied to the pending list: a notification response or a stale check opened it with nothing to show. `getLastNotificationResponseAsync()` wasn't awaited, so that path threw on startup | The popup renders only when the resolved list is non-empty, already-approved coaches are filtered out, and the notification path re-reads Firestore and awaits the call |
 | Invitation stays `"pending"`; dashboard never shows the athlete | Nothing ever updated `Invitations`. The accept writes were fired one after another without being awaited, and the coach-side write used Redux `uuid`, which can be `null`. The modal closed before the writes finished | `startAcceptCoachInvitation` writes all four updates in one awaited `writeBatch` using `auth.currentUser`, and the modal closes only after it succeeds |
+| **Stop** didn't save anything | The button only toggled a color in the app; the code that saved it was commented out | Staged on screen; **Save Changes** calls `startSetCoachSharing`, which updates `disabledCoachList` and the coach's `authorizedAthletes` |
+| **Delete** left the coach with access | It only removed the coach from the athlete's `coachList`; the coach's `authorizedAthletes`, which the dashboard reads, was never touched. Errors were ignored | Staged on screen; **Save Changes** calls `deleteFromCoachAccess`, which updates both sides and revokes the invite in one awaited batch. Failures show an error |
+| Paused coaches looked active after reopening Settings | Signup writes `disabledCoachList`, but it was read back as `CoachListDisabled`, and the screen marked every coach as sharing | Read `disabledCoachList`, and start each row from `sharingEnabled` |
 | Dashboard form never reset after a successful invite | `sendInvitation` returned `"Inviation sent successfully."` (typo) but the form checked for `"Invitation…"` | Shared `INVITATION_SENT` constant (dashboard repo) |
 
 ## Testing it end to end
@@ -62,6 +85,7 @@ It never opens with an empty list, and it closes by itself once nothing is pendi
 ## Known gaps
 
 - **No decline.** Cancel only postpones, so `status: "declined"` is never written.
+- **"More" button.** The third swipe action on an approved coach still does nothing.
 - **Dashboard invitation email.** `email-service/` (MailHog/nodemailer) isn't called from the dashboard yet.
 - **Cloud Function runtime.** `functions/package.json` targets Node 18, which Cloud Functions no longer supports.
   Push delivery needs the function redeployed on a supported runtime.
