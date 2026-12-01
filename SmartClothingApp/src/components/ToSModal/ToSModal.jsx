@@ -3,6 +3,7 @@ import {
   View,
   StyleSheet,
   Modal,
+  Pressable,
   ScrollView,
   TouchableOpacity,
   Keyboard,
@@ -22,6 +23,7 @@ const ToSModal = (props) => {
   // then measures against that smaller window and the bottom of the terms
   // can't be reached.
   const { height: windowHeight } = useWindowDimensions();
+  const close = props.toggleModalVisibility || props.closeModal;
 
   return (
     <Modal
@@ -29,10 +31,19 @@ const ToSModal = (props) => {
       transparent={true}
       visible={props.visible}
       onShow={Keyboard.dismiss}
-      onRequestClose={props.toggleModalVisibility}
+      onRequestClose={close}
     >
-      <View style={styles.centeredView}>
-        <View style={[styles.modalView, { maxHeight: windowHeight * 0.8 }]}>
+      {/* Bottom sheet: anchored to the bottom edge; tapping the dimmed area above closes it. */}
+      <View style={styles.sheetContainer} testID="tos-sheet-container">
+        <Pressable
+          style={styles.backdrop}
+          onPress={close}
+          accessibilityRole="button"
+          accessibilityLabel="Close Terms of Use"
+          testID="tos-backdrop"
+        />
+        <View style={[styles.sheet, { maxHeight: windowHeight * 0.85 }]} testID="tos-sheet">
+          <View style={styles.handle} />
           <ScrollView
             keyboardShouldPersistTaps="handled"
             style={styles.scrollView}
@@ -211,7 +222,9 @@ const ToSModal = (props) => {
 
             <TouchableOpacity
               style={styles.closeModalButton}
-              onPress={props.toggleModalVisibility || props.closeModal}
+              onPress={close}
+              accessibilityRole="button"
+              accessibilityLabel="Close Terms of Use"
             >
               <Icon name="times-circle" size={30} color="black" />
             </TouchableOpacity>
@@ -254,30 +267,41 @@ const styles = StyleSheet.create({
     top: 16,
     transform: [{ translateY: 0 }],
   },
-  centeredView: {
+  sheetContainer: {
     flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    marginTop: 22,
+    justifyContent: "flex-end",
   },
-  modalView: {
-    margin: 20,
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(0, 0, 0, 0.4)",
+  },
+  sheet: {
+    width: "100%",
     backgroundColor: "white",
-    borderRadius: 20,
-    padding: 35,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 28,
+    paddingTop: 10,
+    paddingBottom: 24,
     alignItems: "center",
     shadowColor: "#000",
     shadowOffset: {
       width: 0,
-      height: 2,
+      height: -2,
     },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 5,
-    width: "90%",
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    elevation: 10,
+  },
+  handle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: "#c4c4c4",
+    marginBottom: 16,
   },
   scrollView: {
-    flexShrink: 1, // let the ScrollView shrink to fit modalView's maxHeight so its end is reachable
+    flexShrink: 1, // let the ScrollView shrink to fit the sheet's maxHeight so its end is reachable
     width: "100%",
   },
   scrollContent: {
