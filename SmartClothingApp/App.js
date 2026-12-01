@@ -15,14 +15,13 @@ import { getUID, getMetrics, storeToken } from "./src/utils/localStorage.js";
 import { onAuthStateChanged } from "firebase/auth";
 
 
-import { getDoc, doc } from "firebase/firestore";
-
 import {
   startLoadUserData,
   updateUserMetricsData,
   restoreUUID,
   fetchPendingPermissions,
   startRegisterPushToken,
+  startPendingPermissionsListener,
 } from "./src/actions/userActions.js";
 import SplashScreen from "react-native-splash-screen";
 import {
@@ -44,6 +43,15 @@ Notifications.setNotificationHandler({
 
 const store = configureStore();
 
+// Unsubscribe function for the real-time pending-coach listener (Users/{uid}).
+let stopPendingPermissionsListener = null;
+const stopListeningForCoachInvites = () => {
+  if (stopPendingPermissionsListener) {
+    stopPendingPermissionsListener();
+    stopPendingPermissionsListener = null;
+  }
+};
+
 export default function App() {
   const [isLoading, setLoading] = useState(true);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -51,10 +59,6 @@ export default function App() {
   const [isNotificationModalVisible, setNotificationModalVisible] = useState(false);
   // const [coachName, setCoachName] = useState("");
   // const [coachId, setCoachId] = useState("");
-  const [recentNotificationCoach, setRecentNotificationCoach] = useState({ 
-    coachId:"",
-    coachName:""
-  });
   const [user, setUser] = useState([]);
 
 
@@ -105,77 +109,26 @@ export default function App() {
     }
   };
 
+  // Tapping a coach-invite push notification: re-read the pending list from
+  // Firestore and only open the popup if something is actually pending, so an
+  // old notification for an invite that was already accepted can't open an
+  // empty popup.
   const handleNotificationResponse = async (response) => {
-      console.log("Notification response received:", response);
-      console.log("Notification response actionIdentifier: ", response.actionIdentifier);
-      // Ensure checkAuthState finishes before handling notification
-      // await checkAuthState();
-      // Check if the response is from a button press
-      if (response.actionIdentifier !== "expo.modules.notifications.actions.DEFAULT") {
-        return;  // If no button was pressed (or if it was dismissed), do nothing
-      }
-      if (response.notification?.request?.content?.data) {
-        const { screen, showPermissionsModal, coachId, coachFirstName, coachLastName } = response.notification.request.content.data;
-        const coachName = `${coachFirstName} ${coachLastName}`;
-        console.log("Screen:", screen);
-        console.log("Show Permissions Modal:", showPermissionsModal);
-        console.log("Coach Id:", coachId);
-        console.log("Coach First Name:", coachFirstName);
-        console.log("Coach Last Name", coachLastName);
-        // let pendingCoaches = getPendingCoaches();
-        // pendingCoaches.push(coachId);
-        // Open PermissionsModal if UID exists
-        const uid = await checkUID();
-        //let pendingCoaches = await fetchPendingPermissionsList(uid);
-        if (uid && screen === "Home" && showPermissionsModal) {
-          console.log("...Opening PermissionsModal");
-          // setCoachName(coachName || "");
-          // setCoachId(coachId);
-          setRecentNotificationCoach({coachId, coachName});
-          //setPrevPendingCoaches(pendingCoaches || []);
-          //setPendingCoaches([]);
-          //await store.dispatch(fetchPendingPermissions());
-          store.dispatch(coachNotificationPermissionsModalVisible(true));
-          console.log("Dispatch Coach notifications Modal visibility set to true");
-          //setNotificationModalVisible(showPermissionsModal);
-        }
-      } else {
-        console.error("Notification data is missing:", response);
-      }
-    };
-
-  const fetchPendingPermissionsList = async(uid) => {
-    const userDoc = await getDoc(doc(database, "Users", uid));
-    if (userDoc.exists()) {
-      const userData = userDoc.data();
-      const pendingPermissions = userData.pendingPermissions || [];
-      console.log("Pending Permissions from DB:", pendingPermissions);
-      return pendingPermissions;
-      // const pendingCoachList = await Promise.all(
-      //   pendingPermissions.map(async (coachId) => {
-      //     const coachDoc = await getDoc(doc(database, "Users", coachId));
-      //     if(coachDoc.exists()) {
-      //       const coachData = coachDoc.data();
-      //       const coachFullName = `${coachData.firstName || ""} ${coachData.lastName || ""}`.trim();
-      //       return {
-      //         coachId,
-      //         coachFullName,
-      //       }
-      //     }
-      //   })
-      // );
-      // // Filter out any null results
-      // const validPendingCoachList = pendingCoachList.filter((item) => item!==null);
-      // return validPendingCoachList;
-    } else {
-      console.error("User document not found.");
-      return [];
+    if (response?.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) {
+      return;
     }
-  }; 
-    
-  
-
-    
+    const data = response?.notification?.request?.content?.data;
+    if (!data) {
+      console.error("Notification data is missing:", response);
+      return;
+    }
+    if (data.screen === "Home" && data.showPermissionsModal && auth.currentUser) {
+      const pendingCoaches = await store.dispatch(fetchPendingPermissions());
+      if (pendingCoaches.length > 0) {
+        store.dispatch(coachNotificationPermissionsModalVisible(true));
+      }
+    }
+  };
 
   useEffect(() => {
     const notificationListener = Notifications.addNotificationReceivedListener((notification) => {
@@ -197,54 +150,23 @@ export default function App() {
 
 
   useEffect(() => {
+    // App opened by tapping a notification while it was closed.
+    // getLastNotificationResponseAsync returns a Promise; it was not awaited
+    // before, so this always threw on startup.
     const checkLastNotificationResponse = async () => {
-      const lastNotificationResponse = Notifications.getLastNotificationResponseAsync();
-      console.log("Last Notification Response: " + lastNotificationResponse);
-      if (lastNotificationResponse) {
-        const { notification } = lastNotificationResponse;
-        const { content } = notification.request;
-        console.log("Notification Title:", content.title);
-        console.log("Notification Body:", content.body);
-        console.log("Notification Data:", content.data);
-        handleNotificationResponse(lastNotificationResponse);
-      } else {
-        console.log("Not from Notification")
+      try {
+        const lastNotificationResponse =
+          await Notifications.getLastNotificationResponseAsync();
+        if (lastNotificationResponse) {
+          handleNotificationResponse(lastNotificationResponse);
+        }
+      } catch (error) {
+        console.error("Error reading last notification response:", error);
       }
     };
     checkLastNotificationResponse();
-    // Cleanup function (if needed)
-    return () => {
-      // Remove any listeners or subscriptions here
-    };
   }, []);
 
-
-
-
-
-  const checkPendingPermissions = async (user) => {
-    try {
-      // Fetch user document from Firestore
-      //const pendingPermissions = await fetchPendingPermissionsList(uid);
-      //await store.dispatch(fetchPendingPermissions());
-      const uid = await getUID();
-      if(user && uid) {
-        const pendingPermissions = user.pendingPermissions || await fetchPendingPermissionsList(uid);
-        if(pendingPermissions.length > 0) {
-          console.log("Pending coaches found. Opening Permissions Modal.");
-          //setPrevPendingCoaches(pendingPermissions);
-          setNotificationModalVisible(true);
-          store.dispatch(coachNotificationPermissionsModalVisible(true));
-        } else {
-          console.log("pendingPermissions null");
-        }
-      } else {
-        console.log("user is null or user.uid is null");
-      }
-    } catch (error) {
-      console.error("Error checking pending permissions:", error);
-    }
-  };
   useEffect(() => {
     const loadAppResources = async () => {
       //setLoading(true);
@@ -270,10 +192,15 @@ export default function App() {
                 setUser([]);
               }
               checkMetrics();
-              // Check pending permissions after signing in
-              await checkPendingPermissions(user);
+              // Watch Users/{uid} so a coach invitation opens the permissions
+              // popup as soon as it arrives, not only on the next app start.
+              stopListeningForCoachInvites();
+              stopPendingPermissionsListener = store.dispatch(
+                startPendingPermissionsListener(user.uid)
+              );
             } else {
               console.log("No user is logged in");
+              stopListeningForCoachInvites();
               //setIsLoggedIn(false);
               await checkUID();
               checkMetrics();
@@ -293,18 +220,6 @@ export default function App() {
     loadAppResources();
   }, []);
   
-  useEffect(() => {
-    console.log("isLoggedIn state useEffect:", isLoggedIn);
-    console.log("isLoggedIn user:", user);
-    const updatePendingPermissions = async () => {
-      //const uid = await checkUID();
-      //await store.dispatch(fetchPendingPermissions());
-      await checkPendingPermissions(user);
-    };
-    updatePendingPermissions();
-  }, [isLoggedIn]);
-
-
   return (
     <>
       {!isLoading && (
@@ -315,11 +230,7 @@ export default function App() {
                 <NavigationContainer>
                   <AppRouter />
                 </NavigationContainer>
-                <NotificationPermissionsModal 
-                  //closeModal={() => setNotificationModalVisible(false)}
-                  coachName={recentNotificationCoach.coachName}
-                  coachId={recentNotificationCoach.coachId}
-                />
+                <NotificationPermissionsModal />
                 <AppToast />
               </GestureHandlerRootView>
             </PaperProvider>

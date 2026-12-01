@@ -143,6 +143,8 @@ This notification system connects with the [Coaching Dashboard](https://github.c
   * Temporarily stop tracking
   * Permanently revoke coach access
 
+How invitations move through Firestore, and how to test them: [docs/coach-invitations.md](docs/coach-invitations.md)
+
 For full dashboard setup, see:
 [Dashboard README](https://github.com/CSU-Northridge-ARCS-Dev/coaching-dashboard)
 

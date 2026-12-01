@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { View, StyleSheet, ScrollView, Alert } from "react-native";
+import { View, StyleSheet, ScrollView, Alert, Keyboard } from "react-native";
 import { horizontalScale, verticalScale } from "../../utils/scale";
 import { useSelector, useDispatch } from "react-redux";
 import {
@@ -182,13 +182,16 @@ const SignupScreen = ({ navigation }) => {
       // If the checkbox is checked, just uncheck it
       setIsTermsAccepted(false);
     } else {
-      // If the checkbox is unchecked, toggle modal visibility
+      // Close the keyboard first. If a field is still focused, Android opens the
+      // terms modal in a window shrunk by the keyboard and the bottom of the
+      // terms (with the "I Agree" checkbox) can't be scrolled into view.
+      Keyboard.dismiss();
       toggleModalVisibility();
     }
   };
 
   return (
-    <ScrollView>
+    <ScrollView keyboardShouldPersistTaps="handled">
       <HeroSection />
       <View style={styles.content}>
         <ToSModal

@@ -1,10 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef } from 'react';
 import { Text, StyleSheet, View, TouchableOpacity } from 'react-native';
 import { GestureHandlerRootView, Swipeable } from 'react-native-gesture-handler';
 // import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 // import Reanimated, { useAnimatedStyle } from 'react-native-reanimated';
-import { useDispatch } from 'react-redux';
-import { deleteFromCoachAccess } from "../../actions/userActions";
 import { MaterialIcons, FontAwesome } from '@expo/vector-icons';
 
 const RightActions = ({ onDelete, onToggle, onMore, isSharing }) => {
@@ -40,16 +38,18 @@ const RightActions = ({ onDelete, onToggle, onMore, isSharing }) => {
   );
 };
 
-const CoachAccessSwipeAction = ({ coach, isSharing, onToggle, backgroundColor }) => {
-  const dispatch = useDispatch();
+const CoachAccessSwipeAction = ({ coach, isSharing, onToggle, onDelete, backgroundColor }) => {
+  const swipeableRef = useRef(null);
 
   // Handle Coach "Sharing" status
   // State to toggle between "Stop" and "Share"
   //const [isSharing, setIsSharing] = useState(true);
   // Handle "Stop/Share" toggle action
+  // Both actions are saved to Firestore by PermissionsModal (onToggle/onDelete).
   const handleToggleSharing = () => {
+    swipeableRef.current?.close();
     if (onToggle) {
-      onToggle(); // Use the prop function passed from PermissionsModal
+      onToggle();
     }
     console.log(
       `Coach ${coach.firstName} ${coach.lastName} sharing state: ${
@@ -69,8 +69,10 @@ const CoachAccessSwipeAction = ({ coach, isSharing, onToggle, backgroundColor })
 
   // Handle Deleting
   const handleDelete = () => {
-    dispatch(deleteFromCoachAccess(coach)); // Dispatch your action with coachId
-    console.log(`Deleted Coach: ${coach.coachFirstName} ${coach.coachLastName}`);
+    swipeableRef.current?.close();
+    if (onDelete) {
+      onDelete();
+    }
   };
 
   // Handle "More" button (placeholder for modal)
@@ -81,6 +83,7 @@ const CoachAccessSwipeAction = ({ coach, isSharing, onToggle, backgroundColor })
   return (
     <GestureHandlerRootView>
       <Swipeable
+        ref={swipeableRef}
         friction={2}
         renderRightActions={() => (
           <RightActions 
