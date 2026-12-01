@@ -16,6 +16,7 @@ import { auth } from "../../../firebaseConfig.js";
 import {
   deleteFromCoachAccess,
   startAcceptCoachInvitation,
+  startSetCoachSharing,
 } from "../../../src/actions/userActions.js";
 import { REMOVE_FROM_COACH_ACCESS } from "../../../src/actions/types.js";
 
@@ -214,5 +215,50 @@ describe("deleteFromCoachAccess (athlete deletes an approved coach)", () => {
     expect(invite("accepted").status).toBe("accepted");
     const touched = [...new Set(mockDb.commits.flat().map(({ path }) => path))];
     expect(touched.sort()).toEqual(["Users/coach", "Users/stranger"]);
+  });
+});
+
+// smart-clothing-app#115: a coach ended up tracking the wrong account after
+// someone switched accounts on the same phone. The old code linked whatever
+// user ID was saved in app state, which could still be the previous account.
+// Every write must use the account actually signed in to Firebase.
+describe("account switching on one phone (smart-clothing-app #115)", () => {
+  const STALE_STATE = { user: { uuid: "oldAccount", pendingPermissions: [], coachAccess: [] } };
+  const coach = { coachId: "newCoach", ref: u("newCoach") };
+
+  beforeEach(() => {
+    mockDb.docs.set("Users/oldAccount", { coachList: [], disabledCoachList: [], pendingPermissions: [] });
+    mockDb.docs.set("Users/newCoach", { role: "coach", authorizedAthletes: [] });
+    mockDb.docs.set("Users/newAccount", { coachList: [], disabledCoachList: [], pendingPermissions: [u("newCoach")] });
+    mockDb.docs.set("Invitations/forNewAccount", { coachId: "newCoach", athleteEmail: "new@example.test", status: "pending" });
+    signIn("newAccount", "new@example.test");
+  });
+
+  test("accepting links the signed-in account, not a previous account still saved in the app", async () => {
+    await run(startAcceptCoachInvitation(coach), { user: { ...STALE_STATE.user, pendingPermissions: [coach] } }).done;
+    expect(paths(user("newCoach").authorizedAthletes)).toEqual(["Users/newAccount"]);
+    expect(paths(user("newAccount").coachList)).toEqual(["Users/newCoach"]);
+    expect(user("newAccount").pendingPermissions).toEqual([]);
+    expect(invite("forNewAccount")).toMatchObject({ status: "accepted", athleteId: "newAccount" });
+    expect(user("oldAccount").coachList).toEqual([]);
+  });
+
+  test("an invitation for a different account on the same phone is not accepted", async () => {
+    mockDb.docs.set("Invitations/forOldAccount", { coachId: "newCoach", athleteId: "oldAccount", athleteEmail: "old@example.test", status: "pending" });
+    await run(startAcceptCoachInvitation(coach), { user: { ...STALE_STATE.user, pendingPermissions: [coach] } }).done;
+    expect(invite("forOldAccount").status).toBe("pending");
+    expect(paths(user("newCoach").authorizedAthletes)).not.toContain("Users/oldAccount");
+  });
+
+  test("Stop and Delete also act on the signed-in account only", async () => {
+    Object.assign(user("newCoach"), { authorizedAthletes: [u("newAccount"), u("oldAccount")] });
+    Object.assign(user("newAccount"), { coachList: [u("newCoach")], pendingPermissions: [] });
+    Object.assign(user("oldAccount"), { coachList: [u("newCoach")] });
+    await run(startSetCoachSharing(coach, false), STALE_STATE).done;
+    expect(paths(user("newAccount").disabledCoachList)).toEqual(["Users/newCoach"]);
+    expect(user("oldAccount").disabledCoachList).toEqual([]);
+    await run(deleteFromCoachAccess(coach), STALE_STATE).done;
+    expect(paths(user("newCoach").authorizedAthletes)).toEqual(["Users/oldAccount"]);
+    expect(paths(user("oldAccount").coachList)).toEqual(["Users/newCoach"]);
   });
 });
